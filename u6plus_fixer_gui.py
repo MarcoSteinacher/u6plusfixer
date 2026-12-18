@@ -66,22 +66,23 @@ class U6PlusFixerGUI:
         ttk.Radiobutton(act_frame, text="Fix a bricked unit", variable=self.rb_mode, value="Fix").place(x=5, y=5)
         ttk.Radiobutton(act_frame, text="Factory-reset a fixed unit", variable=self.rb_mode, value="Reset").place(x=5, y=30)
         ttk.Radiobutton(act_frame, text="Restore a fixed unit", variable=self.rb_mode, value="Restore").place(x=5, y=55)
+        ttk.Radiobutton(act_frame, text="Replace BL2 and FIP", variable=self.rb_mode, value="ReplaceBoot").place(x=230, y=5)
 
         self.chk_factory = tk.BooleanVar()
         ttk.Checkbutton(act_frame, text="Also wipe UniFi settings", variable=self.chk_factory).place(x=5, y=80)
 
-        ttk.Label(act_frame, text="eMMC speed").place(x=230, y=5)
+        ttk.Label(act_frame, text="eMMC speed").place(x=230, y=30)
         self.cb_speed = ttk.Combobox(act_frame, state="readonly", width=20)
         self.cb_speed["values"] = ("Auto (recommended)", "Fast: 25 MHz", "Slow: 5 MHz")
         self.cb_speed.current(0)
-        self.cb_speed.place(x=320, y=5)
+        self.cb_speed.place(x=320, y=30)
 
         self.chk_skip = tk.BooleanVar()
-        ttk.Checkbutton(act_frame, text="Skip backup (not recommended)", variable=self.chk_skip).place(x=230, y=30)
+        ttk.Checkbutton(act_frame, text="Skip backup (not recommended)", variable=self.chk_skip).place(x=230, y=55)
 
-        ttk.Label(act_frame, text="Backup").place(x=230, y=55)
+        ttk.Label(act_frame, text="Backup").place(x=230, y=80)
         self.cb_backup = ttk.Combobox(act_frame, state="readonly", width=20)
-        self.cb_backup.place(x=320, y=55)
+        self.cb_backup.place(x=320, y=80)
         self.refresh_backups()
 
         # Buttons

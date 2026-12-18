@@ -10,13 +10,15 @@ Modes
   Restore    Revert a fixed unit to its pre-fix state using a backup from backups/.
   RepairFIP  Overwrite only the eMMC U-Boot partition with the stock FIP. Use when the FIP is
              corrupted but the rest of the device is fine.
+  ReplaceBoot  Overwrite the eMMC boot0 (BL2) and u-boot (FIP) partitions with stock images.
+               Use when you want to update just the boot loader components.
 
 Options
   --repair-fip   Force rewriting the eMMC U-Boot partition with the stock FIP even if the header looks
                  valid. Use this when the FIP is silently corrupted (Fix mode only).
 
 Usage:
-  python3 u6plus_fixer.py [-h] [--mode {Fix,Reset,Restore,RepairFIP}] [--com-port /dev/ttyUSB0]
+  python3 u6plus_fixer.py [-h] [--mode {Fix,Reset,Restore,RepairFIP,ReplaceBoot}] [--com-port /dev/ttyUSB0]
                           [--adapter eth0] [--factory-reset] [--skip-backup]
                           [--speed {auto,fast,slow}] [--backup-dir BACKUP_DIR]
                           [--repair-fip] [--gui] [--test-soft-reboot]
@@ -809,6 +811,11 @@ class U6PlusFixer:
                 "##STAGES Pre-flight checks|Reach U-Boot|Boot OpenWrt in RAM|"
                 "Write stock FIP to eMMC|Test boot"
             )
+        elif self.mode == "ReplaceBoot":
+            self.emit(
+                "##STAGES Pre-flight checks|Reach U-Boot|Boot OpenWrt in RAM|"
+                "Write BL2 and FIP to eMMC|Test boot"
+            )
 
         if self.mode == "Restore" and not self.backup_dir:
             self.fail("Restore mode requires --backup-dir. Use: --backup-dir backups/MAC-YYYYMMDD-HHMMSS")
@@ -894,6 +901,10 @@ class U6PlusFixer:
 
         if self.mode == "RepairFIP":
             self._do_repair_fip()
+            return
+
+        if self.mode == "ReplaceBoot":
+            self._do_replace_boot()
             return
 
         if first == "slow":
@@ -1238,6 +1249,86 @@ class U6PlusFixer:
         self.log(f"Logs: {self.run_dir}", Colors.GREEN)
         self.emit("##RESULT SUCCESS")
 
+    # ------------------------------------------------------------------ replace boot
+    def _do_replace_boot(self) -> None:
+        self.check_layout()
+        mac = self.ssh_run("cat /sys/class/net/eth0/address").replace(":", "").upper()
+        if not re.match(r"^[0-9A-F]{12}$", mac):
+            raise RuntimeError(f"Could not read the unit's MAC address ({mac})")
+        self.log(f"  unit MAC: {mac}")
+        self.emit(f"##UNIT {mac}")
+
+        self.stage(4, "Write BL2 and FIP to eMMC")
+        if not self.skip_backup:
+            bdir = self.root / "backups" / f"{mac}-{self.stamp}-replaceboot"
+            bdir.mkdir(parents=True, exist_ok=True)
+            self.ssh_backup("boot0-pre-replace.bin", "dd if=/dev/mmcblk0boot0 bs=64k 2>/dev/null", bdir)
+            self.ssh_backup("emmc-p4-u-boot-pre-replace.bin", "dd if=/dev/mmcblk0p4 bs=512 2>/dev/null", bdir)
+            self.log(f"  backup in {bdir}")
+
+        self.ssh_upload(self.img / f"{BL2_EMMC}.img", "/tmp/bl2.img")
+        self.ssh_upload(self.img / f"u6plus-stock-fip-{ FW_VER }.bin", "/tmp/fip.bin")
+        sh = textwrap.dedent(
+            """\
+            set -e
+            part() { for d in /sys/block/mmcblk0/mmcblk0p*; do grep -q "^PARTNAME=$1$" $d/uevent && { echo /dev/$(basename $d); return 0; }; done; return 1; }
+            U=$(part u-boot)
+            [ "$U" = /dev/mmcblk0p4 ] || { echo "LAYOUT-MISMATCH $U"; exit 1; }
+            verify() { w=$(sha256sum "$1" | cut -d" " -f1); g=$(head -c "$(wc -c < "$1")" "$2" | sha256sum | cut -d" " -f1); [ "$w" = "$g" ] && echo "VERIFY-OK $2" || { echo "VERIFY-FAIL $2"; exit 1; }; }
+            dd if=/tmp/fip.bin of=$U bs=512 2>/dev/null; sync; echo 3 > /proc/sys/vm/drop_caches; verify /tmp/fip.bin $U
+            echo 0 > /sys/block/mmcblk0boot0/force_ro
+            dd if=/tmp/bl2.img of=/dev/mmcblk0boot0 bs=512 2>/dev/null; sync
+            echo 1 > /sys/block/mmcblk0boot0/force_ro
+            echo 3 > /proc/sys/vm/drop_caches
+            verify /tmp/bl2.img /dev/mmcblk0boot0
+            n=$(dmesg | grep -iE "msdc|mmc0" | grep -viE "cmd=(52|8|5|55) " | grep -ciE "error|timeout|crc" || true); echo "EMMC-ERRORS $n"
+            echo REPLACE-BOOT-OK
+            """
+        )
+        res = self.ssh_run_file(sh, "")
+        for line in res:
+            self.log(f"  {line}")
+        txt = "\n".join(res)
+        if "REPLACE-BOOT-OK" not in txt:
+            raise RuntimeError("BL2/FIP replacement failed (see above)")
+        m = re.search(r"EMMC-ERRORS ([1-9]\d*)", txt)
+        if m:
+            self.warn(f"Linux logged {m.group(1)} eMMC errors during the writes (writes verified OK)")
+
+        self.stage(5, "Test boot")
+        self.ser_read()
+        mark = len(self._console_buf)
+        self.ssh_run("reboot")
+        o = self.ser_wait(r"Please press Enter to activate this console|login:|ubnt boot|MT7981#", 300)
+        if o is None:
+            boot = self._console_buf[mark:].decode("utf-8", errors="replace")
+            if re.search(r"Failed to load image|FIP boot source initialization failed", boot):
+                raise RuntimeError("The unit's boot loader could not read the eMMC on its own. The replacement did not help.")
+            raise RuntimeError("UniFi did not finish booting")
+        time.sleep(5)
+        self._port.write(b"\r")
+        o = self.ser_wait(r"login:", 30)
+        boot = self._console_buf[mark:].decode("utf-8", errors="replace")
+        if o is None:
+            raise RuntimeError("UniFi did not show its login prompt")
+        crc = len([
+            m for m in re.finditer(r"(?im)^.*(msdc|mmc0).*(error|crc|timeout).*$", boot)
+            if not re.search(r"cmd=(52|8|5|55) ", m.group(0))
+        ])
+        if crc > 0:
+            raise RuntimeError(f"eMMC reported {crc} errors during boot")
+        hostname_match = re.search(r"(\S+) login:", boot)
+        hostname = hostname_match.group(1) if hostname_match else "unknown"
+        self.log(f"  UniFi booted unattended (prompt '{hostname} login:'), eMMC errors: 0")
+
+        self.emit(f"##STAGE {self.stage_no} OK")
+        self.ser_close()
+        self.stop_loader()
+        self.log("")
+        self.log("SUCCESS: BL2 and FIP replaced. The unit should now boot normally.", Colors.GREEN)
+        self.log(f"Logs: {self.run_dir}", Colors.GREEN)
+        self.emit("##RESULT SUCCESS")
+
     # ------------------------------------------------------------------ restore
     def _validate_backup(self, bdir: pathlib.Path) -> None:
         if not bdir.exists():
@@ -1535,7 +1626,7 @@ def main():
             """
         ),
     )
-    ap.add_argument("--mode", choices=["Fix", "Reset", "Restore", "RepairFIP"], default="Fix", help="Recovery mode (default: Fix)")
+    ap.add_argument("--mode", choices=["Fix", "Reset", "Restore", "RepairFIP", "ReplaceBoot"], default="Fix", help="Recovery mode (default: Fix)")
     ap.add_argument("--com-port", default=None, help="Serial port (e.g. /dev/ttyUSB0)")
     ap.add_argument("--adapter", default=None, help="Network adapter (e.g. eth0)")
     ap.add_argument("--factory-reset", action="store_true", help="Also wipe UniFi settings (Fix mode)")

@@ -26,6 +26,10 @@ if [ "$1" == "diag" ] ; then
     [ -s $LOGFILE ] || rm $LOGFILE
 fi
 
+if [ "$1" == "replaceboot" ] ; then
+    # Just replace BL2 and FIP
+    ./run-fix.sh --mode ReplaceBoot --com-port $SDEV --adapter $EDEV
+fi
 if [ "$1" == "fip" ] ; then
     # Just repair the FIP
     ./run-fix.sh --mode RepairFIP --com-port $SDEV --adapter $EDEV
@@ -44,5 +48,5 @@ if [ "$1" == "reset" ] ; then
 fi
 
 if [ "$1" == "" ] ; then
-    echo "Commands: diag, fip, fix, reset"
+    echo "Commands: diag, fip, replaceboot, fix, reset"
 fi
