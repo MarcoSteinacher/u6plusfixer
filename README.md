@@ -275,9 +275,9 @@ are `life_time` and `pre_eol_info`, which are JEDEC-standard EXT_CSD registers e
 
 | Value | Meaning |
 | --- | --- |
-| `0x00` | **Normal** — Device is healthy |
-| `0x01` | **Warning** — ~80% of rated life consumed |
-| `0x02` | **Urgent** — ~90% of rated life consumed |
+| `0x01` | **Normal** — Device is healthy |
+| `0x02` | **Warning** — ~80% of rated life consumed |
+| `0x03` | **Urgent** — ~90% of rated life consumed |
 
 ### `life_time` — Lifetime Estimates
 

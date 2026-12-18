@@ -8,6 +8,7 @@ Modes
              UniFi kernel (1-bit eMMC, firmware updates blocked) in SPI flash, U-Boot bootcmd_real.
   Reset      Factory-reset a unit that was already fixed (wipes the UniFi config partition).
   Restore    Revert a fixed unit to its pre-fix state using a backup from backups/.
+  RestoreSPI Only restore the SPI.
   RepairFIP  Overwrite only the eMMC U-Boot partition with the stock FIP. Use when the FIP is
              corrupted but the rest of the device is fine.
   ReplaceBoot  Overwrite the eMMC boot0 (BL2) and u-boot (FIP) partitions with stock images.
@@ -18,8 +19,8 @@ Options
                  valid. Use this when the FIP is silently corrupted (Fix mode only).
 
 Usage:
-  python3 u6plus_fixer.py [-h] [--mode {Fix,Reset,Restore,RepairFIP,ReplaceBoot}] [--com-port /dev/ttyUSB0]
-                          [--adapter eth0] [--factory-reset] [--skip-backup]
+  python3 u6plus_fixer.py [-h] [--mode {Fix,Reset,Restore,RestoreSPI,RepairFIP,ReplaceBoot}] [--com-port /dev/ttyUSB0]
+                          [--adapter eth0] [--factory-reset] [--skip-backup] [--force-serial]
                           [--speed {auto,fast,slow}] [--backup-dir BACKUP_DIR]
                           [--repair-fip] [--gui] [--test-soft-reboot]
 
@@ -111,6 +112,7 @@ class U6PlusFixer:
         self.skip_backup = args.skip_backup
         self.backup_dir = args.backup_dir
         self.repair_fip = args.repair_fip
+        self.force_serial = args.force_serial
         self.speed = args.speed
         self.gui = args.gui
         self.test_soft_reboot = args.test_soft_reboot
@@ -806,6 +808,11 @@ class U6PlusFixer:
                 "##STAGES Pre-flight checks|Reach U-Boot|Boot OpenWrt in RAM|"
                 "Restore eMMC from backup|Restore SPI flash from backup|Verify restored boot behavior"
             )
+        elif self.mode == "RestoreSPI":
+            self.emit(
+                "##STAGES Pre-flight checks|Reach U-Boot"
+                "Restore SPI flash from backup"
+            )
         elif self.mode == "RepairFIP":
             self.emit(
                 "##STAGES Pre-flight checks|Reach U-Boot|Boot OpenWrt in RAM|"
@@ -817,7 +824,7 @@ class U6PlusFixer:
                 "Write BL2 and FIP to eMMC|Test boot"
             )
 
-        if self.mode == "Restore" and not self.backup_dir:
+        if self.mode.startswith("Restore") and not self.backup_dir:
             self.fail("Restore mode requires --backup-dir. Use: --backup-dir backups/MAC-YYYYMMDD-HHMMSS")
 
         # ------------------------------------------------------------- pre-flight
@@ -892,6 +899,12 @@ class U6PlusFixer:
 
         self.stage(2, "Reach U-Boot")
         self.reach_uboot()
+
+        if self.mode == "RestoreSPI":
+            bdir = pathlib.Path(self.backup_dir)
+            self.mtd_layout = self._get_mtd_layout(bdir, use_cache=True)
+            self._restore_spi_from_uboot(bdir)
+            return
 
         if self.mode == "Fix":
             self.stage(3, f"Boot OpenWrt in RAM and test the eMMC ({PROFILES[first]['name']})")
@@ -1084,9 +1097,13 @@ class U6PlusFixer:
         caught = False
         for attempt in range(1, 3):
             try:
-                self.catch_uboot(120)
+                if self.force_serial:
+                    self.reach_uboot()
+                    self.log("  U-Boot reached from serial (--force-serial is in effect)")
+                else:
+                    self.catch_uboot(120)
+                    self.log("  U-Boot reached from restored eMMC")
                 caught = True
-                self.log("  U-Boot reached again, this time from the new boot loader in the eMMC")
                 break
             except Exception as e:
                 self.warn(f"Missed U-Boot after reboot ({e})")
@@ -1360,8 +1377,17 @@ class U6PlusFixer:
             raise RuntimeError(f"Backup is missing required files: {', '.join(missing)}")
         self.log(f"  backup validated: {bdir}")
 
-    def _get_mtd_layout(self) -> List[dict]:
-        info = self.ssh_run("cat /proc/mtd")
+    def _get_mtd_layout(self, bdir: Pathlib.path, use_cache: bool = False) -> List[dict]:
+        fpath = bdir / "mtd_layout.cache"
+        if use_cache:
+            with open(fpath, 'r') as file:
+                info = file.read()
+            self.warn(f"  using cached mtd layout from /tmp/mtd.cache: {info}")
+        else:
+            info = self.ssh_run("cat /proc/mtd")
+            with open(fpath, 'w') as file:
+                file.write(info)
+            self.log(f"  got mtd layout: {info}")
         parts = []
         for line in info.splitlines():
             m = re.match(r'^mtd(\d+): ([0-9a-f]+) ([0-9a-f]+) "(.+)"$', line)
@@ -1441,6 +1467,8 @@ class U6PlusFixer:
         o = self.ub("sf probe", 10)
         if "16 MiB" not in o:
             raise RuntimeError("SPI flash is not the expected 16 MB chip")
+        if not getattr(self, "mtd_layout"):
+            raise RuntimeError("No mtd layout found. Can't restore SPI.")
         for mtd in self.mtd_layout:
             idx = mtd["index"]
             if idx not in mtd_files:
@@ -1494,7 +1522,7 @@ class U6PlusFixer:
             if backup_mac != mac:
                 self.warn(f"Backup MAC {backup_mac} does not match unit MAC {mac}")
         self.stage(4, "Restore eMMC from backup")
-        self.mtd_layout = self._get_mtd_layout()
+        self.mtd_layout = self._get_mtd_layout(bdir)
         self._restore_emmc_from_backup(bdir)
         self.stage(5, "Restore SPI flash from backup")
         self.ser_read()
@@ -1502,9 +1530,13 @@ class U6PlusFixer:
         caught = False
         for attempt in range(1, 3):
             try:
-                self.catch_uboot(120)
+                if self.force_serial:
+                    self.reach_uboot()
+                    self.log("  U-Boot reached from serial (--force-serial is in effect)")
+                else:
+                    self.catch_uboot(120)
+                    self.log("  U-Boot reached from restored eMMC")
                 caught = True
-                self.log("  U-Boot reached from restored eMMC")
                 break
             except Exception as e:
                 self.warn(f"Missed U-Boot after reboot ({e})")
@@ -1623,14 +1655,16 @@ def main():
               python3 u6plus_fixer.py --mode Fix --repair-fip
               python3 u6plus_fixer.py --mode RepairFIP --com-port /dev/ttyUSB0 --adapter eth0
               python3 u6plus_fixer.py --mode Restore --backup-dir backups/AABBCCDDEEFF-20240101-120000
+              python3 u6plus_fixer.py --mode RestoreSPI --backup-dir backups/AABBCCDDEEFF-20240101-120000 --force-serial
             """
         ),
     )
-    ap.add_argument("--mode", choices=["Fix", "Reset", "Restore", "RepairFIP", "ReplaceBoot"], default="Fix", help="Recovery mode (default: Fix)")
+    ap.add_argument("--mode", choices=["Fix", "Reset", "Restore", "RestoreSPI", "RepairFIP", "ReplaceBoot"], default="Fix", help="Recovery mode (default: Fix)")
     ap.add_argument("--com-port", default=None, help="Serial port (e.g. /dev/ttyUSB0)")
     ap.add_argument("--adapter", default=None, help="Network adapter (e.g. eth0)")
     ap.add_argument("--factory-reset", action="store_true", help="Also wipe UniFi settings (Fix mode)")
     ap.add_argument("--skip-backup", action="store_true", help="Skip backup (not recommended)")
+    ap.add_argument("--force-serial", action="store_true", help="Force using UART even for reboots")
     ap.add_argument("--speed", choices=["auto", "fast", "slow"], default="auto", help="eMMC speed (default: auto)")
     ap.add_argument("--backup-dir", default=None, help="Backup directory for Restore mode (e.g. backups/MAC-YYYYMMDD-HHMMSS)")
     ap.add_argument("--repair-fip", action="store_true", help="Force rewriting the eMMC U-Boot partition with the stock FIP even if the header looks valid (Fix mode)")

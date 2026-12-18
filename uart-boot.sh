@@ -2,7 +2,9 @@
 
 DEV="/dev/ttyUSB0"
 
+#IMG="images/bl2-ram-uartdl.bin"
 IMG="images/bl2-emmc-x1-400k.bin"
+
 #FIP="images/u6plus-stock-fip-6.7.54.bin"
 FIP="images/u6plus-stock-fip-6.7.63.bin"
 
