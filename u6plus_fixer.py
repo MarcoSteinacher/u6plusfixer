@@ -4,7 +4,7 @@ u6plus_fixer.py - Linux recovery engine for UniFi U6+ (UAPL6, MT7981) units bric
 Port of Fix-U6Plus.ps1 to Python/Linux.
 
 Modes
-  Fix        Make a bricked unit boot UniFi 6.7.54 on its own: 1-bit eMMC boot loader in boot0, patched
+  Fix        Make a bricked unit boot UniFi { FW_VER } on its own: 1-bit eMMC boot loader in boot0, patched
              UniFi kernel (1-bit eMMC, firmware updates blocked) in SPI flash, U-Boot bootcmd_real.
   Reset      Factory-reset a unit that was already fixed (wipes the UniFi config partition).
   Restore    Revert a fixed unit to its pre-fix state using a backup from backups/.
@@ -49,18 +49,20 @@ except ImportError:
 
 
 # --------------------------------------------------------------------------- constants
+#FW_VER = "6.7.54"
+FW_VER = "6.7.63"
 PROFILES = {
     "fast": {
         "name": "Linux eMMC 1-bit 25 MHz",
         "openwrt": "openwrt-ram-1bit.itb",
-        "kernel": "unifi-6.7.54-1bit-noupdate.itb",
+        "kernel": f"unifi-{ FW_VER }-1bit-noupdate.itb",
         "write_kernel0": True,
         "test_mib": 32,
     },
     "slow": {
         "name": "Linux eMMC 1-bit 5 MHz",
         "openwrt": "openwrt-ram-1bit-5mhz.itb",
-        "kernel": "unifi-6.7.54-1bit-5mhz-noupdate.itb",
+        "kernel": f"unifi-{ FW_VER }-1bit-5mhz-noupdate.itb",
         "write_kernel0": True,
         "test_mib": 8,
     },
@@ -392,7 +394,7 @@ class U6PlusFixer:
                 "-p", f"{BL2_EMMC}.bin",
                 "--aarch64",
                 "--brom-load-baudrate", "115200",
-                "-f", "u6plus-stock-fip-6.7.54.bin",
+                "-f", f"u6plus-stock-fip-{ FW_VER }.bin",
             ],
             "emmc",
             r"Hello BL31|U-Boot 20",
@@ -409,7 +411,7 @@ class U6PlusFixer:
                 "--aarch64",
                 "--brom-load-baudrate", "115200",
                 "--bl2-load-baudrate", "115200",
-                "-f", "u6plus-stock-fip-6.7.54.bin",
+                "-f", f"u6plus-stock-fip-{ FW_VER }.bin",
             ],
             "ramfip",
             r"Received FIP",
@@ -1022,12 +1024,12 @@ class U6PlusFixer:
             self.log("  --repair-fip requested: U-Boot partition will be rewritten regardless of header")
         self.ssh_upload(self.img / f"{BL2_EMMC}.img", "/tmp/bl2.img")
         if prof["write_kernel0"]:
-            self.ssh_upload(self.img / "unifi-6.7.54-kernel0-original.itb", "/tmp/kernel0.itb")
+            self.ssh_upload(self.img / f"unifi-{ FW_VER }-kernel0-original.itb", "/tmp/kernel0.itb")
         else:
             self.log("  kernel0 copy skipped (not used for booting)")
         if repair_fip:
-            self.log("  the eMMC U-Boot partition will be rewritten with the stock 6.7.54 FIP")
-            self.ssh_upload(self.img / "u6plus-stock-fip-6.7.54.bin", "/tmp/fip.bin")
+            self.log(f"  the eMMC U-Boot partition will be rewritten with the stock { FW_VER } FIP")
+            self.ssh_upload(self.img / f"u6plus-stock-fip-{ FW_VER }.bin", "/tmp/fip.bin")
 
         sh = textwrap.dedent(
             """\
@@ -1179,7 +1181,7 @@ class U6PlusFixer:
             self.ssh_backup("emmc-p4-u-boot-pre-repair.bin", "dd if=/dev/mmcblk0p4 bs=512 2>/dev/null", bdir)
             self.log(f"  backup in {bdir}")
 
-        self.ssh_upload(self.img / "u6plus-stock-fip-6.7.54.bin", "/tmp/fip.bin")
+        self.ssh_upload(self.img / f"u6plus-stock-fip-{ FW_VER }.bin", "/tmp/fip.bin")
         sh = textwrap.dedent(
             """\
             set -e

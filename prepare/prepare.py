@@ -7,13 +7,13 @@ on your own PC, from the official files downloaded straight from Ubiquiti and Op
 checked against a pinned SHA-256 before it is used.
 
 Builds (into ../images):
-  unifi-6.7.54-kernel0-original.itb       UniFi 6.7.54 kernel, untouched (written to eMMC kernel0)
-  u6plus-stock-fip-6.7.54.bin             UniFi's BL31 + U-Boot, extracted from the firmware
-  unifi-6.7.54-1bit-noupdate.itb          UniFi kernel: eMMC 1-bit @ 25 MHz, firmware updates blocked
-  unifi-6.7.54-1bit-5mhz-noupdate.itb     same, eMMC 1-bit @ 5 MHz (for weaker units)
-  openwrt-ram-1bit.itb                    OpenWrt RAM recovery system: eMMC 1-bit @ 25 MHz, full SPI NOR (read-only)
-  openwrt-ram-1bit-5mhz.itb               same @ 5 MHz
-  bl2-*.bin / bl2-*.img                   1-bit eMMC boot loaders (copied from ../firmware/bl2)
+  unifi-{ FW_VER }-kernel0-original.itb       UniFi { FW_VER } kernel, untouched (written to eMMC kernel0)
+  u6plus-stock-fip-{ FW_VER }.bin             UniFi's BL31 + U-Boot, extracted from the firmware
+  unifi-{ FW_VER }-1bit-noupdate.itb          UniFi kernel: eMMC 1-bit @ 25 MHz, firmware updates blocked
+  unifi-{ FW_VER }-1bit-5mhz-noupdate.itb     same, eMMC 1-bit @ 5 MHz (for weaker units)
+  openwrt-ram-1bit.itb                        OpenWrt RAM recovery system: eMMC 1-bit @ 25 MHz, full SPI NOR (read-only)
+  openwrt-ram-1bit-5mhz.itb                   same @ 5 MHz
+  bl2-*.bin / bl2-*.img                       1-bit eMMC boot loaders (copied from ../firmware/bl2)
 and ../bin/mtk_uartboot.exe, then ../SHA256SUMS.txt for the recovery tool's integrity check.
 
 Usage:  python prepare.py              (downloads ~25 MB the first time; cached in ../downloads)
@@ -39,11 +39,20 @@ from u6lib import cpio, fdt  # noqa: E402
 
 IS_WINDOWS = platform.system() == 'Windows'
 
+FW_VER = '6.7.63'
+
 DOWNLOADS = {
     'unifi': {
-        'url': 'https://dl.ui.com/unifi/firmware/UAPL6/6.7.54.15663/BZ.MT7981_6.7.54+15663.260513.1738.bin',
-        'file': 'BZ.MT7981_6.7.54+15663.260513.1738.bin',
-        'sha256': '7211a694fa8c23998a551b99dc073e729b3067d94295de6728f7019178b7d560',
+        '6.7.54': {
+            'url': 'https://dl.ui.com/unifi/firmware/UAPL6/6.7.54.15663/BZ.MT7981_6.7.54+15663.260513.1738.bin',
+            'file': 'BZ.MT7981_6.7.54+15663.260513.1738.bin',
+            'sha256': '7211a694fa8c23998a551b99dc073e729b3067d94295de6728f7019178b7d560',
+        },
+        '6.7.63': {
+            'url': 'https://dl.ui.com/unifi/firmware/UAPL6/6.7.63.15909/BZ.MT7981_6.7.63+15909.261209.0158.bin',
+            'file': 'BZ.MT7981_6.7.63+15909.261209.0158.bin',
+            'sha256': 'd3979756bf266c23510bd2447921a40b70417afab2af14a0c7feea6d5b43e2e2',
+        },
     },
     'openwrt': {
         'url': 'https://downloads.openwrt.org/releases/25.12.5/targets/mediatek/filogic/'
@@ -110,7 +119,10 @@ def sha256(data_or_path):
 
 
 def fetch(key, cache, offline):
-    d = DOWNLOADS[key]
+    if key == "unifi":
+        d = DOWNLOADS[key][FW_VER]
+    else:
+        d = DOWNLOADS[key]
     path = os.path.join(cache, d['file'])
     if key == 'mtk_uartboot':
         # A bare, already-verified binary in the cache is accepted too.
@@ -270,20 +282,20 @@ def main():
     owrt_path = fetch('openwrt', args.cache, args.offline)
     mtk_path = fetch('mtk_uartboot', args.cache, args.offline)
 
-    say('2. Extracting UniFi 6.7.54')
+    say(f'2. Extracting UniFi { FW_VER }')
     with open(unifi_path, 'rb') as f:
         sec = unifi_sections(f.read())
     built = {}
-    built['u6plus-stock-fip-6.7.54.bin'] = sec['u-boot']
+    built[f'u6plus-stock-fip-{ FW_VER }.bin'] = sec['u-boot']
     kernel0 = sec['kernel0']
-    built['unifi-6.7.54-kernel0-original.itb'] = kernel0
+    built[f'unifi-{ FW_VER }-kernel0-original.itb'] = kernel0
     fit_verify(kernel0)
 
     say('3. Building the patched UniFi kernels (this takes a minute: LZMA)')
     fit, _ = fdt.parse(kernel0)
     image = lzma.decompress(fdt.find(fit, '/images/kernel-1').prop('data'), format=lzma.FORMAT_ALONE)
     blocked = lzma_alone(block_updates(image))
-    for freq, name in ((25000000, 'unifi-6.7.54-1bit-noupdate.itb'), (5000000, 'unifi-6.7.54-1bit-5mhz-noupdate.itb')):
+    for freq, name in ((25000000, f'unifi-{ FW_VER }-1bit-noupdate.itb'), (5000000, f'unifi-{ FW_VER }-1bit-5mhz-noupdate.itb')):
         patched = fit_patch_fdt(kernel0, 'fdt-u6-plus', UNIFI_MMC, freq)
         built[name] = fit_replace_kernel(patched, blocked)
         say('    %s (eMMC 1-bit @ %g MHz)' % (name, freq / 1e6))
