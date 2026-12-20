@@ -23,14 +23,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # --------------------------------------------------------------------------- constants
 SSH_OPTS = [
-    "-o", "StrictHostKeyChecking=no",
-    "-o", "UserKnownHostsFile=/dev/null",
-    "-o", "LogLevel=ERROR",
-    "-o", "BatchMode=yes",
-    "-o", "ConnectTimeout=10",
+    ("-o", "StrictHostKeyChecking=no"),
+    ("-o", "UserKnownHostsFile=/dev/null"),
+    ("-o", "LogLevel=ERROR"),
+    ("-o", "BatchMode=yes"),
+    ("-o", "ConnectTimeout=10"),
 ]
 
-DEFAULT_USER = "root"
+DEFAULT_USER = "admin"
 DEFAULT_JSON_PATH = "ap_diagnostics.json"
 DEFAULT_CSV_PATH = "ap_diagnostics.csv"
 
@@ -64,10 +64,17 @@ class SSHConnection:
 
     def _build_ssh_cmd(self, remote_cmd: str) -> List[str]:
         """Build the base ssh command list."""
-        opts = list(SSH_OPTS)
+        opts = []
+        for opt in SSH_OPTS:
+            if isinstance(opt, (list,tuple)) and len(opt) > 1:
+                if self.password and opt[1] == "BatchMode=yes":
+                    # Remove BatchMode=yes when using password auth
+                    continue
+                for o in opt:
+                    opts.append(o)
+            else:
+                opts.append(opt)
         if self.password:
-            # Remove BatchMode=yes when using password auth
-            opts = [o for o in opts if o != "BatchMode=yes"]
             cmd = ["sshpass", "-p", self.password, "ssh"] + opts + [self._target]
         else:
             cmd = ["ssh"] + opts + [self._target]
@@ -155,7 +162,7 @@ class DiagnosticCollector:
         data["kernel_version"] = self._get_kernel_version()
         data["fwupdate_blocked"] = self._is_fwupdate_blocked()
         data["emmc_io_errors"] = self._get_emmc_io_errors()
-        data["e2p_sha256sums"] = self._get_e2p_sha256sums()
+        data["e2p_sha256sum"] = self._get_e2p_sha256sum()
         data["board_info"] = self._get_board_info()
         data["emmc_status"] = self._get_emmc_status()
         data["storage_writable"] = self._test_storage_writable()
@@ -169,7 +176,7 @@ class DiagnosticCollector:
         return out.replace(":", "").upper() if out else "UNKNOWN"
 
     def _get_hostname(self) -> str:
-        return self.ssh.run("hostname").strip() or "UNKNOWN"
+        return self.ssh.run("uname -n").strip() or "UNKNOWN"
 
     def _get_ap_name(self) -> str:
         out = self.ssh.run("cat /proc/ubnthal/system.info 2>/dev/null | grep -iE 'hostname|name' | head -n1")
@@ -177,6 +184,10 @@ class DiagnosticCollector:
         return m.group(1).strip() if m else "UNKNOWN"
 
     def _get_ip_address(self) -> str:
+        out = self.ssh.run("ip addr show dev br0 2>/dev/null | grep 'inet ' | head -n1")
+        m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", out)
+        if m:
+            return m.group(1)
         out = self.ssh.run("ip addr show dev br-lan 2>/dev/null | grep 'inet ' | head -n1")
         m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", out)
         return m.group(1) if m else self.ssh.run("ip addr show dev eth0 2>/dev/null | grep 'inet ' | head -n1 | awk '{print $2}' | cut -d/ -f1").strip() or "UNKNOWN"
@@ -192,6 +203,9 @@ class DiagnosticCollector:
         return info
 
     def _get_firmware_version(self) -> str:
+        out = self.ssh.run("cat /etc/version 2>/dev/null").strip()
+        if len(out) > 3 and "." in out:
+            return out
         out = self.ssh.run("cat /proc/ubnthal/system.info 2>/dev/null | grep -iE 'firmware|version' | head -n1")
         m = re.search(r"=\s*(.+)", out)
         if m:
@@ -204,34 +218,30 @@ class DiagnosticCollector:
         return self.ssh.run("uname -r").strip() or "UNKNOWN"
 
     def _is_fwupdate_blocked(self) -> bool:
-        for path in ["/bin/fwupdate", "/sbin/fwupdate"]:
-            out = self.ssh.run(f"file {path} 2>/dev/null")
-            if "script" in out.lower():
-                return True
-            # Also check if fwupdate.real exists (indicator of replacement)
-            if self.ssh.run(f"test -e {path}.real && echo YES").strip() == "YES":
-                return True
+        out = self.ssh.run(f"grep disabled /sbin/fwupdate 2>/dev/null")
+        if "Firmware update refused" in out:
+            return True
         return False
 
     def _get_emmc_io_errors(self) -> int:
         out = self.ssh.run(
-            r'dmesg | grep -iE "msdc|mmc0" | grep -viE "cmd=(52|8|5|55) " | grep -ciE "error|timeout|crc"'
+            "grep -ciE 'msdc|mmc|blk|I/O|read-only|cmd_err|timeout|crc' /var/log/messages*"
         ).strip()
-        if re.match(r"^\d+$", out):
-            return int(out)
-        return 0
+        errors = 0
+        for line in out.splitlines():
+            m = re.match(r"^.*:(\d+)$", line)
+            if m:
+                errors += int(m.group(1))
+        #out = self.ssh.run(
+        #    r'dmesg | grep -iE "msdc|mmc0" | grep -viE "cmd=(52|8|5|55) " | grep -ciE "error|timeout|crc"'
+        #).strip()
+        #if re.match(r"^\d+$", out):
+        #    return int(out)
+        return errors
 
-    def _get_e2p_sha256sums(self) -> Dict[str, str]:
-        out = self.ssh.run("ls /lib/firmware/e2p 2>/dev/null")
-        sums: Dict[str, str] = {}
-        for fname in out.strip().splitlines():
-            fname = fname.strip()
-            if not fname:
-                continue
-            s = self.ssh.run(f"sha256sum /lib/firmware/e2p/{fname} 2>/dev/null").split()
-            if s:
-                sums[fname] = s[0]
-        return sums
+    def _get_e2p_sha256sum(self) -> str:
+        out = self.ssh.run("sha256sum /lib/firmware/e2p 2>/dev/null").strip()
+        return out.split(" ")[0] or "UNKNOWN"
 
     def _get_board_info(self) -> Dict[str, str]:
         out = self.ssh.run("cat /proc/ubnthal/system.info 2>/dev/null")
@@ -244,8 +254,8 @@ class DiagnosticCollector:
 
     def _get_emmc_status(self) -> Dict[str, str]:
         out = self.ssh.run(
-            "grep -E '^(clock|bus width)' /sys/kernel/debug/mmc0/ios 2>/dev/null; "
-            "cat /sys/kernel/debug/mmc0/mmc0:0001/status 2>/dev/null"
+            "cat /sys/kernel/debug/mmc0/ios 2>/dev/null; "
+            "echo -n  \"status: \" ; cat /sys/kernel/debug/mmc0/mmc0:0001/status 2>/dev/null"
         )
         status: Dict[str, str] = {}
         for line in out.strip().splitlines():
@@ -266,7 +276,7 @@ class DiagnosticCollector:
 
     def _get_dmesg_storage_errors(self) -> List[str]:
         out = self.ssh.run(
-            r"dmesg | grep -iE 'mmc|blk|I/O|cmd_err|timeout' | tail -n 20"
+            r"dmesg | grep -iE 'msdc|mmc|blk|I/O|read-only|cmd_err|timeout|crc' | tail -n 20"
         )
         lines = [l.strip() for l in out.strip().splitlines() if l.strip()]
         return lines
@@ -480,7 +490,7 @@ def main():
         ),
     )
     ap.add_argument("--ip", help="Target AP IP address")
-    ap.add_argument("--user", default=DEFAULT_USER, help="SSH username (default: root)")
+    ap.add_argument("--user", default=DEFAULT_USER, help=f"SSH username (default: {DEFAULT_USER})")
     ap.add_argument("--password", default=None, help="SSH password (if required)")
     ap.add_argument("--json", default=DEFAULT_JSON_PATH, help=f"JSON storage path (default: {DEFAULT_JSON_PATH})")
 
