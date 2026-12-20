@@ -62,26 +62,32 @@ class SSHConnection:
         self.password = password
         self._target = f"{username}@{ip}"
 
-    def _build_cmd(self, remote_cmd: str) -> List[str]:
+    def _build_ssh_cmd(self, remote_cmd: str) -> List[str]:
         """Build the base ssh command list."""
-        cmd = ["ssh"] + SSH_OPTS + [self._target]
+        opts = list(SSH_OPTS)
+        if self.password:
+            # Remove BatchMode=yes when using password auth
+            opts = [o for o in opts if o != "BatchMode=yes"]
+            cmd = ["sshpass", "-p", self.password, "ssh"] + opts + [self._target]
+        else:
+            cmd = ["ssh"] + opts + [self._target]
         if remote_cmd:
             cmd.append(remote_cmd)
         return cmd
 
     def test_connection(self) -> bool:
         """Return True if the AP is reachable over SSH."""
-        result = _run_subprocess(self._build_cmd("true"))
+        result = _run_subprocess(self._build_ssh_cmd("true"))
         return result.returncode == 0
 
     def run(self, remote_cmd: str) -> str:
         """Execute a remote command and return combined stdout+stderr."""
-        result = _run_subprocess(self._build_cmd(remote_cmd))
+        result = _run_subprocess(self._build_ssh_cmd(remote_cmd))
         return (result.stdout or "") + (result.stderr or "")
 
     def run_script(self, script_text: str, args: str = "") -> List[str]:
         """Pipe a multi-line shell script to the remote host via stdin."""
-        cmd = ["ssh"] + SSH_OPTS + [self._target, f"sh -s {args}"]
+        cmd = self._build_ssh_cmd(f"sh -s {args}")
         result = _run_subprocess(cmd, stdin=(script_text + "\n").encode("utf-8"))
         out = (result.stdout or "") + (result.stderr or "")
         return out.strip().splitlines()
@@ -92,7 +98,7 @@ class SSHConnection:
         l_hash = hashlib.sha256(data).hexdigest()
         for attempt in range(1, 3):
             result = _run_subprocess(
-                self._build_cmd(f"cat > {remote_path}"),
+                self._build_ssh_cmd(f"cat > {remote_path}"),
                 stdin=data,
             )
             if result.returncode != 0:
@@ -106,13 +112,15 @@ class SSHConnection:
         """Copy a remote file from the AP via ssh cat (no scp)."""
         r_hash = self.run(f"sha256sum {remote_path}").split()[0]
         for attempt in range(1, 3):
-            result = _run_subprocess(
-                self._build_cmd(f"cat {remote_path}"),
-                capture=False,
+            result = subprocess.run(
+                self._build_ssh_cmd(f"cat {remote_path}"),
+                capture_output=True,
+                check=False,
             )
             if result.returncode != 0:
                 continue
-            l_hash = hashlib.sha256(local_path.read_bytes()).hexdigest()
+            local_path.write_bytes(result.stdout)
+            l_hash = hashlib.sha256(result.stdout).hexdigest()
             if l_hash == r_hash:
                 return
         raise RuntimeError(f"Download of {remote_path} failed after 2 attempts")
