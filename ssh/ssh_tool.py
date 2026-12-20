@@ -34,6 +34,8 @@ DEFAULT_USER = "admin"
 DEFAULT_JSON_PATH = "ap_diagnostics.json"
 DEFAULT_CSV_PATH = "ap_diagnostics.csv"
 
+EMMC_ERROR_MATCH_GREP = "grep -iE 'msdc|mmc|blk|I/O|read-only|cmd_err|timeout|crc'"
+EMMC_ERROR_EXCLUDE_GREP = "grep -vE 'daemon.info mcad: |daemon.info stahtd: '"
 
 # --------------------------------------------------------------------------- helpers
 
@@ -223,21 +225,12 @@ class DiagnosticCollector:
             return True
         return False
 
-    def _get_emmc_io_errors(self) -> int:
+    def _get_emmc_io_errors(self) -> List[str]:
         out = self.ssh.run(
-            "grep -ciE 'msdc|mmc|blk|I/O|read-only|cmd_err|timeout|crc' /var/log/messages*"
-        ).strip()
-        errors = 0
-        for line in out.splitlines():
-            m = re.match(r"^.*:(\d+)$", line)
-            if m:
-                errors += int(m.group(1))
-        #out = self.ssh.run(
-        #    r'dmesg | grep -iE "msdc|mmc0" | grep -viE "cmd=(52|8|5|55) " | grep -ciE "error|timeout|crc"'
-        #).strip()
-        #if re.match(r"^\d+$", out):
-        #    return int(out)
-        return errors
+            f"{ EMMC_ERROR_MATCH_GREP } /var/log/messages* | { EMMC_ERROR_EXCLUDE_GREP } | tail -n 200"
+        )
+        lines = [l.strip() for l in out.strip().splitlines() if l.strip()]
+        return lines
 
     def _get_e2p_sha256sum(self) -> str:
         out = self.ssh.run("sha256sum /lib/firmware/e2p 2>/dev/null").strip()
@@ -276,7 +269,7 @@ class DiagnosticCollector:
 
     def _get_dmesg_storage_errors(self) -> List[str]:
         out = self.ssh.run(
-            r"dmesg | grep -iE 'msdc|mmc|blk|I/O|read-only|cmd_err|timeout|crc' | tail -n 20"
+            f"dmesg | { EMMC_ERROR_MATCH_GREP } | { EMMC_ERROR_EXCLUDE_GREP } | tail -n 20"
         )
         lines = [l.strip() for l in out.strip().splitlines() if l.strip()]
         return lines
@@ -366,7 +359,6 @@ class CSVExporter:
 
         fieldnames = [
             "mac_address",
-            "collected_at",
             "ip",
             "hostname",
             "ap_name",
@@ -376,10 +368,28 @@ class CSVExporter:
             "emmc_date",
             "emmc_life_time",
             "emmc_pre_eol_info",
+            "emmc_cid",
             "fwupdate_blocked",
-            "emmc_io_errors",
+            "emmc_io_error_count",
             "storage_writable",
+            "dmsg_error_count",
             "ext_csd_warning",
+            "collected_at",
+            "e2p_sha256sum",
+            "board_cpu",
+            "board_mfgweek",
+            "board_qrid",
+            "emmc_status_clock",
+            "emmc_status_actual_clock",
+            "emmc_status_vdd",
+            "emmc_status_bus_mode",
+            "emmc_status_chip_select",
+            "emmc_status_power_mode",
+            "emmc_status_bus_width",
+            "emmc_status_timing_spec",
+            "emmc_status_signal_voltage",
+            "emmc_status_driver_type",
+            "emmc_status_status",
         ]
 
         csv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -391,9 +401,10 @@ class CSVExporter:
                 if not record:
                     continue
                 emmc = record.get("emmc", {})
+                emmc_status = record.get("emmc_status", {})
+                board = record.get("board_info", {})
                 row = {
                     "mac_address": mac,
-                    "collected_at": record.get("collected_at", ""),
                     "ip": record.get("ip_address", record.get("ip", "")),
                     "hostname": record.get("hostname", ""),
                     "ap_name": record.get("ap_name", ""),
@@ -403,10 +414,28 @@ class CSVExporter:
                     "emmc_date": emmc.get("date", ""),
                     "emmc_life_time": emmc.get("life_time", ""),
                     "emmc_pre_eol_info": emmc.get("pre_eol_info", ""),
+                    "emmc_cid": emmc.get("cid", ""),
                     "fwupdate_blocked": record.get("fwupdate_blocked", False),
-                    "emmc_io_errors": record.get("emmc_io_errors", 0),
+                    "emmc_io_error_count": len(record.get("emmc_io_errors", [])),
                     "storage_writable": record.get("storage_writable", False),
+                    "dmsg_error_count": len(record.get("dmesg_errors", [])),
                     "ext_csd_warning": record.get("ext_csd_warning", False),
+                    "collected_at": record.get("collected_at", ""),
+                    "e2p_sha256sum": record.get("e2p_sha256sum", ""),
+                    "board_cpu": board.get("cpu", ""),
+                    "board_mfgweek": board.get("mfgweek", ""),
+                    "board_qrid": board.get("qrid", ""),
+                    "emmc_status_clock": emmc_status.get("clock", ""),
+                    "emmc_status_actual_clock": emmc_status.get("actual_clock", ""),
+                    "emmc_status_vdd": emmc_status.get("vdd", ""),
+                    "emmc_status_bus_mode": emmc_status.get("bus_mode", ""),
+                    "emmc_status_chip_select": emmc_status.get("chip_select", ""),
+                    "emmc_status_power_mode": emmc_status.get("power_mode", ""),
+                    "emmc_status_bus_width": emmc_status.get("bus_width", ""),
+                    "emmc_status_timing_spec": emmc_status.get("timing_spec", ""),
+                    "emmc_status_signal_voltage": emmc_status.get("signal_voltage", ""),
+                    "emmc_status_driver_type": emmc_status.get("driver_type", ""),
+                    "emmc_status_status": emmc_status.get("status", ""),
                 }
                 writer.writerow(row)
 
